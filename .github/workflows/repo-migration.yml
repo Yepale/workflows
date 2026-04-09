@@ -1,0 +1,130 @@
+# .github/workflows/repo-migration.yml
+name: Automatizar Limpieza de Repos
+
+on:
+  workflow_dispatch:  # Ejecutar manualmente desde GitHub UI
+  
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      admin:org_hook: write
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: "🚀 Ejecutar migración de repositorios"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          #!/bin/bash
+          set -e
+          
+          TARGET_ORG="RulloLabs"
+          GITHUB_API="https://api.github.com"
+          
+          echo "📋 Iniciando migración automática..."
+          
+          # ========== FASE 1: Crear repos activos en RulloLabs ==========
+          echo -e "\n✅ FASE 1: Migrando repos activos..."
+          
+          # Función para migrar
+          migrate_repo() {
+              local source_org=$1
+              local repo_name=$2
+              local target_name=$3
+              
+              echo "  🔄 Migrando: $source_org/$repo_name → $TARGET_ORG/$target_name"
+              
+              # Clonar con mirror
+              git clone --mirror "https://x-access-token:${GITHUB_TOKEN}@github.com/$source_org/$repo_name.git" "/tmp/$repo_name.git" 2>&1 | grep -v "^Cloning" || true
+              
+              # Crear repo destino
+              curl -s -X POST \
+                -H "Authorization: token $GITHUB_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "$GITHUB_API/orgs/$TARGET_ORG/repos" \
+                -d "{
+                  \"name\": \"$target_name\",
+                  \"private\": true,
+                  \"description\": \"Migrated from $source_org/$repo_name\"
+                }"
+              
+              # Push mirror
+              cd "/tmp/$repo_name.git"
+              git push --mirror "https://x-access-token:${GITHUB_TOKEN}@github.com/$TARGET_ORG/$target_name.git" 2>&1 | grep -v "^Pushing" || true
+              cd - > /dev/null
+              
+              rm -rf "/tmp/$repo_name.git"
+              echo "    ✅ $target_name completado"
+          }
+          
+          # Repos ACTIVOS (sin prefijo 99-OLD)
+          migrate_repo "Patrisansl" "resumeai-chat" "resumeai-chat"
+          migrate_repo "Patrisansl" "instant-abstract" "instant-abstract"
+          
+          # ========== FASE 2: Mover repos antiguos a 99-OLD ==========
+          echo -e "\n📦 FASE 2: Archivando repos antiguos con prefijo 99-OLD..."
+          
+          migrate_repo "Patrisansl" "patrisan1998a" "99-OLD-patrisan1998a"
+          migrate_repo "Patrisansl" "patrisan1998slapp-022-72-566f7583" "99-OLD-patrisan1998slapp-022-72-566f7583"
+          migrate_repo "patrisan1998sl" "patrisan1998slapp-022-72" "99-OLD-patrisan1998slapp-022-72"
+          migrate_repo "patrisan1998sl" "ele" "99-OLD-ele"
+          migrate_repo "patrisan1998sl" "patrisan1998a" "99-OLD-patrisan1998a"
+          migrate_repo "Asiroxj" "ele" "99-OLD-ele-asiroxj"
+          migrate_repo "Asiroxj" "asirox" "99-OLD-asirox"
+          
+          # ========== FASE 3: Renombrar backups existentes ==========
+          echo -e "\n🔄 FASE 3: Reorganizando backups en RulloLabs..."
+          
+          # Obtener backups
+          BACKUPS=$(curl -s \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API/orgs/$TARGET_ORG/repos?per_page=100" | \
+            jq -r '.[] | select(.name | startswith("backup-desktop-q6ekf3t")) | .name')
+          
+          for backup in $BACKUPS; do
+              NEW_NAME=$(echo "$backup" | sed 's/backup-desktop-q6ekf3t-/99-OLD-backup-/')
+              echo "  🔄 Renombrando: $backup → $NEW_NAME"
+              
+              curl -s -X PATCH \
+                -H "Authorization: token $GITHUB_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "$GITHUB_API/repos/$TARGET_ORG/$backup" \
+                -d "{\"name\": \"$NEW_NAME\"}"
+              
+              sleep 1
+          done
+          
+          # ========== FASE 4: Archivar organizaciones ==========
+          echo -e "\n🏛️  FASE 4: Archivando organizaciones antiguas..."
+          
+          for org in "Patrisansl" "patrisan1998sl" "Asiroxj"; do
+              echo "  ⚙️  Archivando repos en $org..."
+              
+              REPOS=$(curl -s \
+                -H "Authorization: token $GITHUB_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "$GITHUB_API/orgs/$org/repos?per_page=100" | \
+                jq -r '.[].name')
+              
+              for repo in $REPOS; do
+                  curl -s -X PATCH \
+                    -H "Authorization: token $GITHUB_TOKEN" \
+                    -H "Accept: application/vnd.github+json" \
+                    "$GITHUB_API/repos/$org/$repo" \
+                    -d '{"archived": true}'
+                  sleep 0.5
+              done
+          done
+          
+          echo -e "\n✅ ¡MIGRACIÓN COMPLETADA EXITOSAMENTE!\n"
+          echo "📊 Resultados:"
+          echo "  • Repos activos migrados a RulloLabs"
+          echo "  • Repos antiguos prefijados con 99-OLD"
+          echo "  • Backups reorganizados"
+          echo "  • Organizaciones antiguas archivadas"
+          echo ""
+          echo "🔗 Verifica en: https://github.com/RulloLabs"
